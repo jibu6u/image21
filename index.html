@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WebXR Dichoptic v11 (v10 덮어쓰기) — 크로마/루마키 + 좌/우 영상 분리 + 오브젝트 모션</title>
+<style>
+  html, body { margin:0; height:100%; background:#000; color:#ddd; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+  canvas { display:block; }
+  :root { --panelW: 520px; }
+  #dock { position: fixed; top: 10px; right: 10px; width: var(--panelW); max-height: 84vh; overflow: auto; padding: 10px;
+          border-radius: 12px; background: rgba(20,20,25,.92); color: #eaeaea; z-index: 10000; border: 1px solid #333; font-size: 14px; }
+  #dock .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  #dock .section { margin: 8px 0; padding-bottom: 8px; border-bottom: 1px dashed #3a3a3a; }
+  #dock summary { cursor:pointer; font-weight:600; }
+  #dock .btn { padding:6px 10px; border:1px solid #555; background:#2a2a2a; border-radius:8px; cursor:pointer; }
+  #dock input[type="text"], #dock input[type="number"], #dock select { padding:4px 6px; border-radius:8px; border:1px solid #444; background:#1b1b1b; color:#e9e9e9; }
+  #dock.compact * { font-size: 12px !important; }
+  #dock.collapsed { display:none; }
+  .tag { padding:2px 6px; border:1px solid #555; border-radius:8px; background:#222; font-size:12px }
+  #overlay { position:fixed; inset:0; background:rgba(0,0,0,.7); z-index:10001; display:none; }
+  #panel { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:min(980px,94vw); max-height:80vh; overflow:auto;
+           background:#141414; color:#eee; border:1px solid #444; border-radius:14px; padding:12px; }
+  .dropzone { border:2px dashed #555; border-radius:10px; padding:16px; text-align:center; margin:8px 0; }
+  .dropzone.highlight { border-color:#9cf; background:rgba(100,150,255,.08); }
+  .hidden { display:none !important; }
+  .col2 { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+  .box { border:1px solid #333; border-radius:10px; padding:10px; }
+  /* 강제: 박스/드롭존 내부 글자 색상을 흰색으로 고정 */
+  .box, .box * { color:#fff !important; }
+  .dropzone, .dropzone * { color:#fff !important; }
+</style>
+<script type="importmap">
+  { "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }}
+</script>
+</head>
+<body>
+<div id="dock">
+  <div class="row" style="justify-content:space-between">
+    <strong>v11 보조 컨트롤 — (v10 기반 확장)</strong>
+    <div>
+      <button class="btn" id="btnVR">VR 모드</button>
+      <button class="btn" id="btnVideoUpload">영상 업로드</button>
+      <button class="btn" id="btnCompact">Compact</button>
+      <button class="btn" id="btnHide">F1 숨김</button>
+    </div>
+  </div>
+
+  <details open class="section">
+    <summary>소스 & 업로드</summary>
+    <div class="row">
+      <label>표시 소스</label>
+      <select id="sourceMode">
+        <option value="images">이미지</option>
+        <option value="videos">영상</option>
+        <option value="objects" selected>오브젝트</option>
+      </select>
+      <button class="btn" id="btnUpload">업로드</button>
+    </div>
+    <div id="objectsRow" class="row">
+      <label>오브젝트</label>
+      <select id="objectType">
+        <option value="cube">큐브</option>
+        <option value="sphere">스피어</option>
+        <option value="ring">링</option>
+        <option value="helix" selected>헬릭스</option>
+      </select>
+      <label>좌색</label><input id="leftColor" type="color" value="#ff4da6" />
+      <label>우색</label><input id="rightColor" type="color" value="#3ddcff" />
+    </div>
+  </details>
+
+  <details open class="section">
+    <summary>배경 제거 (Key)</summary>
+    <div class="row">
+      <label>모드</label>
+      <select id="keyMode">
+        <option value="none">끄기</option>
+        <option value="chroma">크로마키(색상)</option>
+        <option value="luma" selected>루마키(밝기)</option>
+      </select>
+      <span class="tag">검정 배경은 루마 추천</span>
+    </div>
+    <div id="chromaRow" class="row" style="display:none">
+      <label>키 색상</label><input type="color" id="keyColor" value="#00ff00">
+      <label>관용</label><input type="range" id="keyTol" min="0" max="1" step="0.005" value="0.25"><span id="keyTolVal">0.25</span>
+      <label>부드러움</label><input type="range" id="keySmooth" min="0" max="0.5" step="0.005" value="0.08"><span id="keySmoothVal">0.08</span>
+    </div>
+    <div id="lumaRow" class="row"> 
+      <label>임계</label><input type="range" id="lumaThr" min="0" max="0.6" step="0.005" value="0.12"><span id="lumaThrVal">0.12</span>
+      <label>부드러움</label><input type="range" id="lumaSoft" min="0" max="0.4" step="0.005" value="0.08"><span id="lumaSoftVal">0.08</span>
+    </div>
+  </details>
+
+  <details open class="section">
+    <summary>교대 모드</summary>
+    <div class="row">
+      <label><input type="checkbox" id="altEnable"> 교대</label>
+      <label>유지</label><input id="altHold" type="range" min="0.25" max="20" step="0.25" value="3"><span id="altHoldVal">3.0s</span>
+    </div>
+    <div class="row"><label><input type="radio" name="altMode" id="altBoth" checked> 양안 반대 교대</label></div>
+    <div class="row">
+      <label><input type="radio" name="altMode" id="altFixL"> 좌안 픽스</label>
+      <select id="fixLType"><option value="metal">좌=메탈릭</option><option value="fhd">좌=FHD</option></select>
+    </div>
+    <div class="row">
+      <label><input type="radio" name="altMode" id="altFixR"> 우안 픽스</label>
+      <select id="fixRType"><option value="metal">우=메탈릭</option><option value="fhd">우=FHD</option></select>
+    </div>
+    <div class="row"><span class="tag" id="altState">비활성</span> <span class="tag" id="altCountdown"></span></div>
+  </details>
+
+  <details class="section" open>
+    <summary>패턴 교대 (픽스 시 작동)</summary>
+    <div class="row" style="opacity:.85">픽스 시 반대쪽 눈에 적용. 각 세그먼트: <b>1초간 Hz 교대</b> → <b>Rest(초)</b> 휴지. 4세그먼트 루프.</div>
+    <div class="row"><strong>좌안 패턴</strong> <label><input type="checkbox" id="patLEn"> 사용</label> <span id="patLStat" class="tag">OFF</span></div>
+    <div class="row">S1: 1초에 <input id="patLHz1" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patLRe1" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S2: 1초에 <input id="patLHz2" type="number" min="1" max="10" step="1" value="3" style="width:64px"> 번 · Rest <input id="patLRe2" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S3: 1초에 <input id="patLHz3" type="number" min="1" max="10" step="1" value="4" style="width:64px"> 번 · Rest <input id="patLRe3" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S4: 1초에 <input id="patLHz4" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patLRe4" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row" style="margin-top:8px"><strong>우안 패턴</strong> <label><input type="checkbox" id="patREn"> 사용</label> <span id="patRStat" class="tag">OFF</span></div>
+    <div class="row">S1: 1초에 <input id="patRHz1" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patRRe1" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S2: 1초에 <input id="patRHz2" type="number" min="1" max="10" step="1" value="3" style="width:64px"> 번 · Rest <input id="patRRe2" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S3: 1초에 <input id="patRHz3" type="number" min="1" max="10" step="1" value="4" style="width:64px"> 번 · Rest <input id="patRRe3" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S4: 1초에 <input id="patRHz4" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patRRe4" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+  </details>
+
+  <details open class="section">
+    <summary>융합 보정</summary>
+    <div class="row">
+      <label>수평</label><input id="fuseH" type="range" min="-600" max="200" step="1" value="0"><span id="fuseHVal">0</span>
+      <label>수직</label><input id="fuseV" type="range" min="-100" max="100" step="1" value="0"><span id="fuseVVal">0</span>
+      <label><input type="checkbox" id="fuseOpp" checked> 좌/우 반대</label>
+      <button class="btn" id="fuseReset">리셋</button>
+    </div>
+    <div class="row">
+      <label>중앙점</label><input id="fusionDot" type="range" min="2" max="40" step="1" value="12"><span id="fusionDotVal">12px</span>
+      <label><input type="checkbox" id="noniusOn"> 노니우스</label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="fineHEn"> 수평 세밀(-500 ~ -400)</label>
+      <input id="fineH" type="range" min="-500" max="-400" step="0.1" value="-450">
+      <span id="fineHVal">-450.0</span>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary>시각 차이/이펙트</summary>
+    <div class="row">
+      <label>메탈릭 강도</label><input id="metalStrength" type="range" min="0" max="2" step="0.05" value="1.2"><span id="metalStrengthVal">1.20</span>
+      <label><input type="checkbox" id="debugTint"> 디버그 틴트(흑백/블루)</label>
+      <label>엣지 가드(px)</label><input id="edgeGuard" type="range" min="0" max="8" step="1" value="2"><span id="edgeGuardVal">2</span>
+    </div>
+  </details>
+
+  <details class="section">
+    <summary>이미지 슬라이드</summary>
+    <div class="row">
+      <label>유지(초)</label><input id="imgDwell" type="range" min="1" max="10" step="0.5" value="3"><span id="imgDwellVal">3.0s</span>
+      <label><input id="imgRandom" type="checkbox" checked> 랜덤</label>
+      <label><input id="imgAuto" type="checkbox"> 자동</label>
+      <button class="btn" id="btnSlideStart">슬라이드 시작</button>
+      <button class="btn" id="btnSlideStop">정지</button>
+      <span id="slideStatus" class="tag">대기</span>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary>오브젝트 모션</summary>
+    <div class="row">
+      <label>회전속도</label><input id="rotSpeed" type="range" min="0" max="360" step="1" value="60"><span id="rotSpeedVal">60°/s</span>
+      <label>요동 진폭</label><input id="bobAmp" type="range" min="0" max="0.25" step="0.005" value="0.06"><span id="bobAmpVal">0.06</span>
+    </div>
+    <div class="row">
+      <label>궤도 반경</label><input id="orbRad" type="range" min="0" max="0.35" step="0.005" value="0.12"><span id="orbRadVal">0.12</span>
+      <label>궤도 속도</label><input id="orbSpeed" type="range" min="0" max="2.0" step="0.01" value="0.35"><span id="orbSpeedVal">0.35Hz</span>
+    </div>
+    <div class="row" id="helixRow">
+      <label>헬릭스 두께</label><input id="helixThick" type="range" min="0.01" max="0.08" step="0.005" value="0.035"><span id="helixThickVal">0.035</span>
+    </div>
+  </details>
+
+  <details class="section">
+    <summary>자체 진단(테스트)</summary>
+    <div class="row">
+      <button class="btn" id="runTests">Run Self Tests</button>
+      <span id="testStatus" class="tag">미실행</span>
+    </div>
+  </details>
+</div>
+
+<div id="overlay">
+  <div id="panel">
+    <div class="row" style="justify-content:space-between"><strong>업로드</strong><button class="btn" id="btnCloseUpload">닫기</button></div>
+    <div class="row">
+      <label>이미지 업로드 모드</label>
+      <select id="uploadMode">
+        <option value="combined" selected>통합(좌/우 동일)</option>
+        <option value="split">좌·우 분리</option>
+      </select>
+    </div>
+    <details id="imgSecC" open class="section">
+      <summary>이미지 업로드 (통합: 좌/우 동일)</summary>
+      <div class="row">
+        <button class="btn" id="applyImagesC">적용/미리보기</button>
+        <button class="btn" id="pickImagesC">이미지 파일 추가</button>
+        <button class="btn" id="pickFolderC">폴더 추가</button>
+        <input id="imageFilesC" type="file" accept="image/*" multiple style="display:none">
+        <input id="imageFolderC" type="file" accept="image/*" webkitdirectory directory multiple style="display:none">
+        <span id="imgStatusC" class="tag"></span>
+      </div>
+      <div id="dropImagesC" class="dropzone">이미지 드래그 앤 드롭 (좌/우 동일 적용)</div>
+    </details>
+
+    <div class="col2">
+      <div class="box">
+        <details id="imgSecL" class="section">
+          <summary>이미지 업로드 (좌안)</summary>
+          <div class="row">
+            <button class="btn" id="applyImagesL">적용/미리보기</button>
+            <button class="btn" id="pickImagesL">이미지 파일 추가</button>
+            <button class="btn" id="pickFolderL">폴더 추가</button>
+            <input id="imageFilesL" type="file" accept="image/*" multiple style="display:none">
+            <input id="imageFolderL" type="file" accept="image/*" webkitdirectory directory multiple style="display:none">
+            <span id="imgStatusL" class="tag"></span>
+          </div>
+          <div id="dropImagesL" class="dropzone">좌안용 이미지를 드래그 앤 드롭</div>
+        </details>
+      </div>
+      <div class="box">
+        <details id="imgSecR" class="section">
+          <summary>이미지 업로드 (우안)</summary>
+          <div class="row">
+            <button class="btn" id="applyImagesR">적용/미리보기</button>
+            <button class="btn" id="pickImagesR">이미지 파일 추가</button>
+            <button class="btn" id="pickFolderR">폴더 추가</button>
+            <input id="imageFilesR" type="file" accept="image/*" multiple style="display:none">
+            <input id="imageFolderR" type="file" accept="image/*" webkitdirectory directory multiple style="display:none">
+            <span id="imgStatusR" class="tag"></span>
+          </div>
+          <div id="dropImagesR" class="dropzone">우안용 이미지를 드래그 앤 드롭</div>
+        </details>
+      </div>
+    </div>
+
+    <details id="vidSec" class="section">
+      <summary>영상 업로드</summary>
+      <div class="row">
+        <label>영상 모드</label>
+        <select id="videoMode">
+          <option value="combined" selected>통합(좌/우 동일)</option>
+          <option value="split">좌·우 분리</option>
+        </select>
+      </div>
+      <div class="row">
+        <button class="btn" id="applyVideos">적용/미리보기</button>
+        <button class="btn" id="pickVideos">영상 파일 추가</button>
+        <input id="videoFiles" type="file" accept="video/*" multiple style="display:none">
+        <span id="vidStatus" class="tag"></span>
+      </div>
+      <div id="dropVideos" class="dropzone">여기로 영상 드래그 앤 드롭 (통합/분리 모드 지원)</div>
+    </details>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ========= Renderer & Scene =========
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+renderer.xr.enabled = true;
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+document.body.appendChild(renderer.domElement);
+
+const vrBtn = VRButton.createButton(renderer);
+vrBtn.style.position = 'fixed'; vrBtn.style.left='12px'; vrBtn.style.bottom='12px'; vrBtn.style.zIndex='10000';
+document.body.appendChild(vrBtn);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth/window.innerHeight, 0.01, 50);
+camera.position.set(0,1.4,1.5);
+// PC 모드에서도 좌/우 레이어 노출
+camera.layers.enable(1); camera.layers.enable(2);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.1).texture;
+scene.add(new THREE.HemisphereLight(0xffffff,0x222233,0.7));
+
+// ========= Groups =========
+const leftGroup = new THREE.Group(); leftGroup.layers.set(1);
+const rightGroup= new THREE.Group(); rightGroup.layers.set(2);
+scene.add(leftGroup, rightGroup);
+
+// ========= Helpers =========
+function safeDispose(obj){ if(!obj) return; obj.traverse?.(c=>{ if(c.isMesh){ c.geometry?.dispose?.(); const m=c.material; if(Array.isArray(m)) m.forEach(x=>x?.dispose?.()); else m?.dispose?.(); }}); }
+function clamp(a,b,c){ return Math.max(b, Math.min(c,a)); }
+
+// ========= Image/Video shader (Key + Effects) =========
+const imgVert = `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} `;
+const imgFrag = `
+uniform sampler2D uTex;
+uniform float uMetal;      // 0=FHD, 1=Metallic
+uniform vec2  uOffset;     // fusion offset
+uniform float uDotSize;    // central dot
+uniform float uNonius;     // show nonius
+uniform float uStrength;   // metallic strength 0..2
+uniform float uDebug;      // debug tint toggle
+uniform float uEdge;       // edge guard px
+// Keying
+uniform int   uKeyMode;    // 0 none, 1 chroma, 2 luma
+uniform vec3  uKeyColor;   // chroma color
+uniform float uKeyTol;     // tolerance
+uniform float uKeySmooth;  // smooth
+uniform float uLumaThr;    // threshold
+uniform float uLumaSoft;   // softness
+varying vec2 vUv;
+vec3 sat(vec3 c, float s){ float l=dot(c, vec3(0.2126,0.7152,0.0722)); return mix(vec3(l), c, s); }
+vec3 toneMetal(vec3 c, float k){ vec3 h=pow(c, vec3(mix(1.0,0.65,k))); vec3 cool=mix(vec3(1.0), vec3(0.95,0.98,1.10), clamp(k,0.0,1.0)); float r=length(vUv-vec2(0.5)); float sheen=smoothstep(0.65,0.15,r)*(0.10+0.25*k); return h*cool+sheen; }
+float keyMaskChroma(vec3 c, vec3 key, float tol, float smooth){ float d=distance(c,key); return smoothstep(tol, tol+max(1e-3,smooth), d); }
+float keyMaskLuma(vec3 c, float thr, float soft){ float l=dot(c, vec3(0.2126,0.7152,0.0722)); return smoothstep(thr, thr+max(1e-3, soft), l); }
+void main(){
+  vec2 uv=(vUv)+uOffset; // UV 오프셋(융합)
+  vec2 texSize=vec2(textureSize(uTex,0));
+  vec2 px=vec2(uEdge)/max(1.0, texSize.x);
+  vec2 uvSafe=clamp(uv, px, 1.0-px);
+  vec4 t=texture2D(uTex, uvSafe);
+  vec3 c=t.rgb;
+  vec3 fhd=sat((c-0.5)*1.1+0.5, 1.0);
+  vec3 met=toneMetal(fhd, clamp(uStrength,0.0,2.0));
+  vec3 col=mix(fhd, met, clamp(uMetal,0.0,1.0));
+  if(uDebug>0.5){ float l=dot(col, vec3(0.2126,0.7152,0.0722)); vec3 g=vec3(l); vec3 b=vec3(l*0.7, l*0.8, min(1.0,l*1.6)); col=mix(g,b, clamp(uMetal,0.0,1.0)); }
+  float alpha=1.0;
+  if(uKeyMode==1) alpha*=keyMaskChroma(c, uKeyColor, uKeyTol, uKeySmooth);
+  else if(uKeyMode==2) alpha*=keyMaskLuma(c, uLumaThr, uLumaSoft);
+  if(uNonius>0.5){ float d=length(vUv-vec2(0.5)); if(d < uDotSize/1000.0) col=vec3(1.0,0.1,0.1); }
+  gl_FragColor=vec4(col, alpha);
+}`;
+
+function makeImagePlane(){
+  const geo = new THREE.PlaneGeometry(1.8, 1.0125);
+  const mat = new THREE.ShaderMaterial({
+    uniforms:{ uTex:{value:null}, uMetal:{value:0}, uOffset:{value:new THREE.Vector2(0,0)}, uDotSize:{value:12.0}, uNonius:{value:0.0}, uStrength:{value:1.2}, uDebug:{value:0.0}, uEdge:{value:2.0},
+               uKeyMode:{value:2}, uKeyColor:{value:new THREE.Color(0x00ff00)}, uKeyTol:{value:0.25}, uKeySmooth:{value:0.08}, uLumaThr:{value:0.12}, uLumaSoft:{value:0.08} },
+    vertexShader: imgVert, fragmentShader: imgFrag, transparent:true
+  });
+  return new THREE.Mesh(geo, mat);
+}
+const imgLeft = makeImagePlane();  imgLeft.layers.set(1);  imgLeft.position.set(-0.42,1.45,-1.2505); leftGroup.add(imgLeft);  imgLeft.visible=false;
+const imgRight= makeImagePlane();  imgRight.layers.set(2); imgRight.position.set( 0.42,1.45,-1.2495); rightGroup.add(imgRight); imgRight.visible=false;
+
+// ========= Video (combined / split) =========
+let videosC=[], videosL=[], videosR=[]; // file lists
+let videoElL=null, videoElR=null; // HTMLVideoElement
+let vidLeft=null, vidRight=null;  // Meshes
+function ensureVideoEls(){ if(!videoElL){ videoElL=document.createElement('video'); videoElL.muted=true; videoElL.playsInline=true; videoElL.loop=true; }
+  if(!videoElR){ videoElR=document.createElement('video'); videoElR.muted=true; videoElR.playsInline=true; videoElR.loop=true; } }
+function buildVideoMeshFor(side, htmlVideo){ const tex=new THREE.VideoTexture(htmlVideo); tex.minFilter=THREE.LinearFilter; tex.magFilter=THREE.LinearFilter; const mat=imgLeft.material.clone(); mat.uniforms={...imgLeft.material.uniforms}; mat.uniforms.uTex.value=tex; const mesh=new THREE.Mesh(new THREE.PlaneGeometry(1.8,1.0125), mat); if(side==='L'){ mesh.layers.set(1); mesh.position.copy(imgLeft.position); if(vidLeft){ leftGroup.remove(vidLeft); safeDispose(vidLeft); } vidLeft=mesh; leftGroup.add(vidLeft);} else { mesh.layers.set(2); mesh.position.copy(imgRight.position); if(vidRight){ rightGroup.remove(vidRight); safeDispose(vidRight); } vidRight=mesh; rightGroup.add(vidRight);} }
+function playCombined(idx){ if(!videosC.length) return; ensureVideoEls(); const i=clamp(idx,0,videosC.length-1); const url=URL.createObjectURL(videosC[i]); videoElL.src=url; videoElR.src=url; videoElL.onloadeddata=()=>{ buildVideoMeshFor('L', videoElL); videoElL.play(); }; videoElR.onloadeddata=()=>{ buildVideoMeshFor('R', videoElR); videoElR.play(); }; imgLeft.visible=imgRight.visible=false; if(vidLeft) vidLeft.visible=true; if(vidRight) vidRight.visible=true; }
+function playSplit(idxL, idxR){ ensureVideoEls(); if(videosL.length){ const fL=videosL[clamp(idxL,0,videosL.length-1)]; videoElL.src=URL.createObjectURL(fL); videoElL.onloadeddata=()=>{ buildVideoMeshFor('L', videoElL); videoElL.play(); }; }
+  if(videosR.length){ const fR=videosR[clamp(idxR,0,videosR.length-1)]; videoElR.src=URL.createObjectURL(fR); videoElR.onloadeddata=()=>{ buildVideoMeshFor('R', videoElR); videoElR.play(); }; }
+  imgLeft.visible=imgRight.visible=false; if(vidLeft) vidLeft.visible=!!videosL.length; if(vidRight) vidRight.visible=!!videosR.length; }
+
+// ========= Objects =========
+let helixThickness = 0.035;
+function makeMaterial(color, metallic){ const c=new THREE.Color(color); return metallic? new THREE.MeshPhysicalMaterial({ color:c, metalness:1.0, roughness:0.08, clearcoat:0.9, envMapIntensity:2.0 }) : new THREE.MeshStandardMaterial({ color:c, metalness:0.2, roughness:0.5 }); }
+function makeGeometry(type){ if(type==='cube') return new THREE.BoxGeometry(0.35,0.35,0.35); if(type==='sphere') return new THREE.SphereGeometry(0.26,32,24); if(type==='ring') return new THREE.TorusGeometry(0.30,0.08,20,120); class HelixCurve extends THREE.Curve{ constructor(r=0.18,p=0.28,t=3.0){ super(); this.r=r; this.p=p; this.t=t; } getPoint(t){ const a=this.t*2*Math.PI*t; return new THREE.Vector3(this.r*Math.cos(a),(t-0.5)*this.p*this.t,this.r*Math.sin(a)); } } return new THREE.TubeGeometry(new HelixCurve(), 240, helixThickness, 32, false); }
+let leftObj=null, rightObj=null;
+function rebuildObjects(){ if(leftObj){ leftGroup.remove(leftObj); safeDispose(leftObj);} if(rightObj){ rightGroup.remove(rightObj); safeDispose(rightObj);} const lc=document.getElementById('leftColor').value; const rc=document.getElementById('rightColor').value; const type=document.getElementById('objectType').value; leftObj=new THREE.Mesh(makeGeometry(type), makeMaterial(lc,false)); leftObj.layers.set(1); rightObj=new THREE.Mesh(makeGeometry(type), makeMaterial(rc,true)); rightObj.layers.set(2); leftObj.position.copy(imgLeft.position); rightObj.position.copy(imgRight.position); leftGroup.add(leftObj); rightGroup.add(rightObj); }
+rebuildObjects();
+
+// ========= State =========
+let altEnabled=false, altHold=3.0, lastParity=-1; let altMode='both', fixLMetal=true, fixRMetal=true;
+let fuseHX=0, fuseVY=0; let imagesC=[], curImageC=-1; let imagesL=[], curImageL=-1; let imagesR=[], curImageR=-1; let imgDwell=3.0, imgAuto=false, imgRand=true, nextAt=0; let patLEn=false, patREn=false; let patL=[{hz:2,rest:1},{hz:3,rest:1},{hz:4,rest:1},{hz:2,rest:1}], patR=[{hz:2,rest:1},{hz:3,rest:1},{hz:4,rest:1},{hz:2,rest:1}];
+// motion
+let rotSpeedDeg=60, bobAmp=0.06, orbRad=0.12, orbHz=0.35;
+
+// ========= Apply per-eye metallic/FHD =========
+function applyPerEyeState(leftMetal, rightMetal){ if(leftObj){ leftObj.material.dispose(); leftObj.material=makeMaterial(document.getElementById('leftColor').value, leftMetal);} if(rightObj){ rightObj.material.dispose(); rightObj.material=makeMaterial(document.getElementById('rightColor').value, rightMetal);} [imgLeft,vidLeft].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uMetal.value=leftMetal?1:0; m.material.needsUpdate=true; }}); [imgRight,vidRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uMetal.value=rightMetal?1:0; m.material.needsUpdate=true; }}); document.getElementById('altState').textContent=(leftMetal?'좌: 메탈릭':'좌: FHD')+' · '+(rightMetal?'우: 메탈릭':'우: FHD'); }
+function computeEyeMetals(parity){ if(altMode==='both') return {left:(parity===0), right:(parity!==0)}; if(altMode==='fixL'){ const r=(parity%2===0)?(!fixLMetal):(fixLMetal); return {left:fixLMetal, right:r}; } const l=(parity%2===0)?(!fixRMetal):(fixRMetal); return {left:l, right:fixRMetal}; }
+
+// ========= Fusion =========
+function applyFusion(){ const w=renderer.domElement.width, h=renderer.domElement.height; const ox=fuseHX/Math.max(1,w); const oy=fuseVY/Math.max(1,h); const Lx= document.getElementById('fuseOpp').checked ?  ox :  ox; const Rx= document.getElementById('fuseOpp').checked ? -ox :  ox; const Ly= document.getElementById('fuseOpp').checked ?  oy :  oy; const Ry= document.getElementById('fuseOpp').checked ? -oy :  oy; [imgLeft, vidLeft].forEach(m=> m?.material?.uniforms?.uOffset && (m.material.uniforms.uOffset.value.set(Lx,Ly))); [imgRight,vidRight].forEach(m=> m?.material?.uniforms?.uOffset && (m.material.uniforms.uOffset.value.set(Rx,Ry))); }
+function setFusionDotSize(px){ [imgLeft,imgRight,vidLeft,vidRight].forEach(m=> m?.material?.uniforms?.uDotSize && (m.material.uniforms.uDotSize.value=px)); }
+function setNonius(on){ [imgLeft,imgRight,vidLeft,vidRight].forEach(m=> m?.material?.uniforms?.uNonius && (m.material.uniforms.uNonius.value=on?1:0)); }
+
+// ========= Upload helpers =========
+function prevent(e){ e.preventDefault(); e.stopPropagation(); }
+
+// ========= Image handling =========
+function handleImagesCombined(fileList){ const arr=Array.from(fileList||[]).filter(f=> f.type.startsWith('image/')); const mapped=arr.map(f=>({name:f.name, url:URL.createObjectURL(f)})); const names=new Set(imagesC.map(x=>x.name)); const add=mapped.filter(x=> !names.has(x.name)); imagesC=imagesC.concat(add); document.getElementById('imgStatusC').textContent=imagesC.length? `${imagesC.length}장` : '없음'; }
+async function showImageCombined(idx){ const modeEl=document.getElementById('uploadMode'); if(modeEl && modeEl.value!=='combined') return; if(!imagesC.length) return; curImageC=clamp(idx,0,imagesC.length-1); const loader=new THREE.TextureLoader(); const tex=await new Promise(res=> loader.load(imagesC[curImageC].url, t=>res(t))); tex.wrapS=THREE.ClampToEdgeWrapping; tex.wrapT=THREE.ClampToEdgeWrapping; tex.generateMipmaps=false; tex.minFilter=THREE.LinearFilter; tex.magFilter=THREE.LinearFilter; imgLeft.material.uniforms.uTex.value=tex; imgRight.material.uniforms.uTex.value=tex; imgLeft.visible=imgRight.visible=true; if(leftObj) leftObj.visible=false; if(rightObj) rightObj.visible=false; if(vidLeft) vidLeft.visible=false; if(vidRight) vidRight.visible=false; }
+function nextImageCombined(){ const modeEl=document.getElementById('uploadMode'); if(modeEl && modeEl.value!=='combined') return; if(imagesC.length===0) return; if(imgRand) curImageC=Math.floor(Math.random()*imagesC.length); else curImageC=(curImageC+1)%imagesC.length; showImageCombined(curImageC); }
+function handleImagesSide(side, fileList){ const arr=Array.from(fileList||[]).filter(f=> f.type.startsWith('image/')); const mapped=arr.map(f=>({name:f.name, url:URL.createObjectURL(f)})); if(side==='L'){ const names=new Set(imagesL.map(x=>x.name)); const add=mapped.filter(x=> !names.has(x.name)); imagesL=imagesL.concat(add); document.getElementById('imgStatusL').textContent=imagesL.length? `${imagesL.length}장` : '없음'; } else { const names=new Set(imagesR.map(x=>x.name)); const add=mapped.filter(x=> !names.has(x.name)); imagesR=imagesR.concat(add); document.getElementById('imgStatusR').textContent=imagesR.length? `${imagesR.length}장` : '없음'; } }
+async function showImageSide(side, idx){ const list=(side==='L')? imagesL : imagesR; if(!list.length) return; const loader=new THREE.TextureLoader(); const tex=await new Promise(res=> loader.load(list[idx].url, t=>res(t))); tex.wrapS=THREE.ClampToEdgeWrapping; tex.wrapT=THREE.ClampToEdgeWrapping; tex.generateMipmaps=false; tex.minFilter=THREE.LinearFilter; tex.magFilter=THREE.LinearFilter; if(side==='L'){ imgLeft.material.uniforms.uTex.value=tex; imgLeft.visible=true; } else { imgRight.material.uniforms.uTex.value=tex; imgRight.visible=true; } if(leftObj) leftObj.visible=false; if(rightObj) rightObj.visible=false; if(vidLeft) vidLeft.visible=false; if(vidRight) vidRight.visible=false; }
+function nextImagePair(){ if(imagesL.length){ curImageL = imgRand ? Math.floor(Math.random()*imagesL.length) : ((curImageL+1)%imagesL.length); showImageSide('L', curImageL); } if(imagesR.length){ curImageR = imgRand ? Math.floor(Math.random()*imagesR.length) : ((curImageR+1)%imagesR.length); showImageSide('R', curImageR); } }
+
+// ========= Video handling (combined/split) =========
+function handleVideos(fileList){ const arr=Array.from(fileList||[]).filter(f=> f.type.startsWith('video/')); const mode=document.getElementById('videoMode').value; if(mode==='combined'){ videosC = videosC.concat(arr); } else { // split: 순차 좌/우 교대 할당
+    for(const f of arr){ if(videosL.length<=videosR.length) videosL.push(f); else videosR.push(f); }
+  } document.getElementById('vidStatus').textContent = (mode==='combined')? (`통합 ${videosC.length}개`) : (`좌 ${videosL.length} · 우 ${videosR.length}`); }
+function applyVideosNow(){ const mode=document.getElementById('videoMode').value; if(mode==='combined'){ if(!videosC.length) return; playCombined(0); } else { playSplit(0,0); } const overlay=document.getElementById('overlay'); overlay.style.display='none'; document.getElementById('sourceMode').value='videos'; }
+
+// ========= Pattern helpers =========
+function buildPatternTimeline(pat){ const segs=pat.map(s=>({dur:1+Math.max(0, Number(s.rest)||0), hz:Math.max(1, Number(s.hz)||1)})); const total=segs.reduce((a,b)=>a+b.dur,0); let acc=0; const bounds=segs.map(s=>{ const start=acc; acc+=s.dur; return {start,end:acc,hz:s.hz}; }); return {total,bounds}; }
+function samplePattern(pat,t){ const TL=buildPatternTimeline(pat); const x=(t%TL.total+TL.total)%TL.total; for(const b of TL.bounds){ if(x>=b.start&&x<b.end){ const local=x-b.start; if(local<=1.0){ const flips=Math.floor(local*b.hz); return (flips%2)===1; } else return false; } } return false; }
+function patternTotalSecondsActive(){ if(!altEnabled) return 0; if(altMode==='fixL' && patREn){ return patR.reduce((s,x)=> s + (1 + Math.max(0, Number(x.rest)||0)), 0); } if(altMode==='fixR' && patLEn){ return patL.reduce((s,x)=> s + (1 + Math.max(0, Number(x.rest)||0)), 0); } return 0; }
+function alignNextToPatternBoundary(now){ const T=patternTotalSecondsActive(); if(T<=0) return now + imgDwell; const k=Math.ceil(now / T); return k*T; }
+
+// ========= UI Wiring =========
+const dock=document.getElementById('dock'); document.getElementById('btnCompact').addEventListener('click', ()=> dock.classList.toggle('compact')); document.getElementById('btnHide').addEventListener('click', ()=> dock.classList.toggle('collapsed')); window.addEventListener('keydown', (e)=>{ if(e.key==='F1'){ e.preventDefault(); dock.classList.toggle('collapsed'); }}); document.getElementById('btnVR').addEventListener('click', ()=>{ document.body.querySelector('button.webxr-button')?.click?.(); }); document.getElementById('btnVideoUpload').addEventListener('click', ()=>{ overlay.style.display='block'; vidSec.setAttribute('open',''); });
+
+const overlay=document.getElementById('overlay'); function openUpload(which){ overlay.style.display='block'; if(which==='images'){ uploadMode.value='combined'; syncUploadMode(); imgSecC.setAttribute('open',''); vidSec.removeAttribute('open'); } if(which==='videos'){ vidSec.setAttribute('open',''); } } function closeUpload(){ overlay.style.display='none'; }
+const btnUpload=document.getElementById('btnUpload'); btnUpload.addEventListener('click', ()=> openUpload(document.getElementById('sourceMode').value)); document.getElementById('btnCloseUpload').addEventListener('click', closeUpload); overlay.addEventListener('click', (e)=>{ if(e.target===overlay) closeUpload(); });
+
+const sourceMode=document.getElementById('sourceMode'); const objectsRow=document.getElementById('objectsRow'); function setSourceModeUI(){ const v=sourceMode.value; if(v==='objects'){ objectsRow.style.display='flex'; if(leftObj) leftObj.visible=true; if(rightObj) rightObj.visible=true; imgLeft.visible=imgRight.visible=false; if(vidLeft) vidLeft.visible=false; if(vidRight) vidRight.visible=false; applyImmediateState(); } else if(v==='images'){ openUpload('images'); } else if(v==='videos'){ openUpload('videos'); } lastParity=-1; applyFusion(); }
+sourceMode.addEventListener('change', setSourceModeUI);
+
+document.getElementById('objectType').addEventListener('change', ()=>{ rebuildObjects(); applyImmediateState(); syncHelixUI(); });
+document.getElementById('leftColor').addEventListener('input', ()=>{ rebuildObjects(); applyImmediateState(); });
+document.getElementById('rightColor').addEventListener('input', ()=>{ rebuildObjects(); applyImmediateState(); });
+
+// Alternation
+const altEnableEl=document.getElementById('altEnable'); const altHoldEl=document.getElementById('altHold'); const altHoldVal=document.getElementById('altHoldVal'); const altBoth=document.getElementById('altBoth'); const altFixL=document.getElementById('altFixL'); const altFixR=document.getElementById('altFixR'); const fixLType=document.getElementById('fixLType'); const fixRType=document.getElementById('fixRType');
+altEnableEl.addEventListener('change', ()=>{ altEnabled=altEnableEl.checked; lastParity=-1; document.getElementById('altState').textContent=altEnabled?'동작 중':'비활성'; refreshAutoLock(); applyImmediateState(); });
+altHoldEl.addEventListener('input', ()=>{ altHold=Number(altHoldEl.value); altHoldVal.textContent=altHold.toFixed(2)+'s'; });
+function syncAlt(){ altMode = altBoth.checked ? 'both' : (altFixL.checked ? 'fixL' : 'fixR'); fixLMetal=(fixLType.value==='metal'); fixRMetal=(fixRType.value==='metal'); lastParity=-1; const l=document.getElementById('patLStat'); const r=document.getElementById('patRStat'); if(l) l.textContent=document.getElementById('patLEn').checked?'ON':'OFF'; if(r) r.textContent=document.getElementById('patREn').checked?'ON':'OFF'; applyImmediateState(); }
+[altBoth,altFixL,altFixR,fixLType,fixRType].forEach(el=> el.addEventListener('change', ()=>{ syncAlt(); refreshAutoLock(); }));
+
+// Fusion controls
+const fuseH=document.getElementById('fuseH'); const fuseHVal=document.getElementById('fuseHVal'); const fuseV=document.getElementById('fuseV'); const fuseVVal=document.getElementById('fuseVVal'); document.getElementById('fuseReset').addEventListener('click', ()=>{ fuseH.value=0; fuseV.value=0; fuseHVal.textContent='0'; fuseVVal.textContent='0'; fineHEn.checked=false; fineH.value='-450'; fineHVal.textContent='-450.0'; fuseHX=0; fuseVY=0; applyFusion(); }); [fuseH,fuseV].forEach((el)=> el.addEventListener('input', ()=>{ if(el===fuseH){ if(!fineHEn.checked){ fuseHX=Number(fuseH.value); fuseHVal.textContent=fuseH.value; } } else { fuseVY=Number(fuseV.value); fuseVVal.textContent=fuseV.value; } applyFusion(); }));
+const fusionDot=document.getElementById('fusionDot'); const fusionDotVal=document.getElementById('fusionDotVal'); fusionDot.addEventListener('input', ()=>{ fusionDotVal.textContent=fusionDot.value+'px'; setFusionDotSize(Number(fusionDot.value)); }); document.getElementById('noniusOn').addEventListener('change', (e)=> setNonius(e.target.checked));
+
+// Fine horizontal override
+const fineHEn=document.getElementById('fineHEn'); const fineH=document.getElementById('fineH'); const fineHVal=document.getElementById('fineHVal'); function applyFuseX(){ const useFine=fineHEn.checked; const newHX=useFine? Number(fineH.value): Number(fuseH.value); fuseHX=newHX; if(useFine){ fineHVal.textContent=newHX.toFixed(1); fuseHVal.textContent=newHX.toFixed(1); } applyFusion(); } fineHEn.addEventListener('change', applyFuseX); fineH.addEventListener('input', applyFuseX);
+
+// Image upload wiring
+const uploadMode=document.getElementById('uploadMode'); const imgSecC=document.getElementById('imgSecC'); const col2Split=document.querySelector('#panel .col2'); function syncUploadMode(){ const mode=uploadMode.value; if(mode==='combined'){ imgSecC.classList.remove('hidden'); col2Split.classList.add('hidden'); } else { imgSecC.classList.add('hidden'); col2Split.classList.remove('hidden'); } if(imgAuto){ const now=performance.now()/1000; nextAt=alignNextToPatternBoundary(now); } }
+uploadMode.addEventListener('change', syncUploadMode); syncUploadMode();
+function wireCombined(){ const pickImagesC=document.getElementById('pickImagesC'); const pickFolderC=document.getElementById('pickFolderC'); const imageFilesC=document.getElementById('imageFilesC'); const imageFolderC=document.getElementById('imageFolderC'); const applyImagesC=document.getElementById('applyImagesC'); const dropImagesC=document.getElementById('dropImagesC'); pickImagesC.addEventListener('click', ()=> imageFilesC.click()); pickFolderC.addEventListener('click', ()=> imageFolderC.click()); imageFilesC.addEventListener('change', (e)=> handleImagesCombined(e.target.files)); imageFolderC.addEventListener('change', (e)=> handleImagesCombined(e.target.files)); ['dragenter','dragover','dragleave','drop'].forEach(ev=> dropImagesC.addEventListener(ev, (ev2)=> ev2.preventDefault())); dropImagesC.addEventListener('dragover', ()=> dropImagesC.classList.add('highlight')); dropImagesC.addEventListener('dragleave', ()=> dropImagesC.classList.remove('highlight')); dropImagesC.addEventListener('drop', (e)=>{ dropImagesC.classList.remove('highlight'); handleImagesCombined(e.dataTransfer.files); }); applyImagesC.addEventListener('click', ()=>{ if(imagesC.length){ showImageCombined(0); overlay.style.display='none'; sourceMode.value='images'; const now=performance.now()/1000; nextAt=alignNextToPatternBoundary(now); } }); } wireCombined();
+function wireSplit(){ // Left
+  const pickImagesL=document.getElementById('pickImagesL'); const pickFolderL=document.getElementById('pickFolderL'); const imageFilesL=document.getElementById('imageFilesL'); const imageFolderL=document.getElementById('imageFolderL'); const applyImagesL=document.getElementById('applyImagesL'); const dropImagesL=document.getElementById('dropImagesL'); pickImagesL.addEventListener('click', ()=> imageFilesL.click()); pickFolderL.addEventListener('click', ()=> imageFolderL.click()); imageFilesL.addEventListener('change', (e)=> handleImagesSide('L', e.target.files)); imageFolderL.addEventListener('change', (e)=> handleImagesSide('L', e.target.files)); ['dragenter','dragover','dragleave','drop'].forEach(ev=> dropImagesL.addEventListener(ev, (ev2)=> ev2.preventDefault())); dropImagesL.addEventListener('dragover', ()=> dropImagesL.classList.add('highlight')); dropImagesL.addEventListener('dragleave', ()=> dropImagesL.classList.remove('highlight')); dropImagesL.addEventListener('drop', (e)=>{ dropImagesL.classList.remove('highlight'); handleImagesSide('L', e.dataTransfer.files); }); applyImagesL.addEventListener('click', ()=>{ if(imagesL.length){ curImageL=0; showImageSide('L', curImageL); overlay.style.display='none'; sourceMode.value='images'; const now=performance.now()/1000; nextAt=alignNextToPatternBoundary(now); } }); // Right
+  const pickImagesR=document.getElementById('pickImagesR'); const pickFolderR=document.getElementById('pickFolderR'); const imageFilesR=document.getElementById('imageFilesR'); const imageFolderR=document.getElementById('imageFolderR'); const applyImagesR=document.getElementById('applyImagesR'); const dropImagesR=document.getElementById('dropImagesR'); pickImagesR.addEventListener('click', ()=> imageFilesR.click()); pickFolderR.addEventListener('click', ()=> imageFolderR.click()); imageFilesR.addEventListener('change', (e)=> handleImagesSide('R', e.target.files)); imageFolderR.addEventListener('change', (e)=> handleImagesSide('R', e.target.files)); ['dragenter','dragover','dragleave','drop'].forEach(ev=> dropImagesR.addEventListener(ev, (ev2)=> ev2.preventDefault())); dropImagesR.addEventListener('dragover', ()=> dropImagesR.classList.add('highlight')); dropImagesR.addEventListener('dragleave', ()=> dropImagesR.classList.remove('highlight')); dropImagesR.addEventListener('drop', (e)=>{ dropImagesR.classList.remove('highlight'); handleImagesSide('R', e.dataTransfer.files); }); applyImagesR.addEventListener('click', ()=>{ if(imagesR.length){ curImageR=0; showImageSide('R', curImageR); overlay.style.display='none'; sourceMode.value='images'; const now=performance.now()/1000; nextAt=alignNextToPatternBoundary(now); } }); }
+wireSplit();
+
+// Video wiring
+const pickVideos=document.getElementById('pickVideos'); const videoFiles=document.getElementById('videoFiles'); const applyVideos=document.getElementById('applyVideos'); const dropVideos=document.getElementById('dropVideos'); pickVideos.addEventListener('click', ()=> videoFiles.click()); videoFiles.addEventListener('change', (e)=> handleVideos(e.target.files)); ['dragenter','dragover','dragleave','drop'].forEach(ev=> dropVideos.addEventListener(ev, (ev2)=> ev2.preventDefault())); dropVideos.addEventListener('dragover', ()=> dropVideos.classList.add('highlight')); dropVideos.addEventListener('dragleave', ()=> dropVideos.classList.remove('highlight')); dropVideos.addEventListener('drop', (e)=>{ dropVideos.classList.remove('highlight'); handleVideos(e.dataTransfer.files); }); applyVideos.addEventListener('click', ()=>{ applyVideosNow(); });
+
+// Pattern UI
+function readPatternUI(){ patLEn=document.getElementById('patLEn').checked; patREn=document.getElementById('patREn').checked; const read=(pfx)=> [1,2,3,4].map(i=> ({ hz:Number(document.getElementById(`${pfx}Hz${i}`).value)||1, rest:Number(document.getElementById(`${pfx}Re${i}`).value)||0 })); patL=read('patL'); patR=read('patR'); }
+['patLEn','patREn','patLHz1','patLHz2','patLHz3','patLHz4','patLRe1','patLRe2','patLRe3','patLRe4','patRHz1','patRHz2','patRHz3','patRHz4','patRRe1','patRRe2','patRRe3','patRRe4'].forEach(id=> document.getElementById(id)?.addEventListener('input', ()=> readPatternUI())); ['patLEn','patREn'].forEach(id=> document.getElementById(id)?.addEventListener('change', ()=>{ const l=document.getElementById('patLStat'); const r=document.getElementById('patRStat'); if(l) l.textContent=document.getElementById('patLEn').checked?'ON':'OFF'; if(r) r.textContent=document.getElementById('patREn').checked?'ON':'OFF'; refreshAutoLock(); })); readPatternUI();
+
+// Slideshow controls
+const imgDwellEl=document.getElementById('imgDwell'); const imgDwellVal=document.getElementById('imgDwellVal'); const imgRandomEl=document.getElementById('imgRandom'); const imgAutoEl=document.getElementById('imgAuto'); const btnSlideStart=document.getElementById('btnSlideStart'); const btnSlideStop=document.getElementById('btnSlideStop'); imgDwellEl.addEventListener('input', ()=>{ imgDwell=Number(imgDwellEl.value); imgDwellVal.textContent=imgDwell.toFixed(1)+'s'; }); imgRandomEl.addEventListener('change', ()=> imgRand=imgRandomEl.checked ); function startSlideshow(){ imgAuto=true; imgAutoEl.checked=true; const now=performance.now()/1000; nextAt=alignNextToPatternBoundary(now); } function stopSlideshow(){ imgAuto=false; imgAutoEl.checked=false; nextAt=0; } imgAutoEl.addEventListener('change', ()=>{ imgAuto=imgAutoEl.checked; const now=performance.now()/1000; nextAt=alignNextToPatternBoundary(now); const s=document.getElementById('slideStatus'); if(s) s.textContent=imgAuto?'실행 중':'대기'; }); btnSlideStart.addEventListener('click', ()=>{ startSlideshow(); const s=document.getElementById('slideStatus'); if(s) s.textContent='실행 중'; }); btnSlideStop.addEventListener('click', ()=>{ stopSlideshow(); const s=document.getElementById('slideStatus'); if(s) s.textContent='대기'; });
+function isPatternLockActive(){ if(!altEnabled) return false; if(altMode==='fixL') return document.getElementById('patREn').checked; if(altMode==='fixR') return document.getElementById('patLEn').checked; return false; }
+function refreshAutoLock(){ const lock=isPatternLockActive(); const auto=document.getElementById('imgAuto'); const startBtn=document.getElementById('btnSlideStart'); const stopBtn=document.getElementById('btnSlideStop'); if(lock){ imgAuto=false; auto.checked=false; auto.disabled=true; startBtn.disabled=true; stopBtn.disabled=true; const s=document.getElementById('slideStatus'); if(s) s.textContent='패턴 제어'; } else { auto.disabled=false; startBtn.disabled=false; stopBtn.disabled=false; const s=document.getElementById('slideStatus'); if(s && !imgAuto) s.textContent='대기'; } }
+
+// Visual diff controls → 이미지+영상 모두 반영
+const metalStrength=document.getElementById('metalStrength'); const metalStrengthVal=document.getElementById('metalStrengthVal'); const debugTint=document.getElementById('debugTint'); const edgeGuard=document.getElementById('edgeGuard'); const edgeGuardVal=document.getElementById('edgeGuardVal');
+function applyVisualDiff(){ const k=Number(metalStrength.value); metalStrengthVal.textContent=k.toFixed(2); [imgLeft,imgRight,vidLeft,vidRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uStrength.value=k; m.material.needsUpdate=true; }}); const dbg=debugTint.checked?1.0:0.0; [imgLeft,imgRight,vidLeft,vidRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uDebug.value=dbg; m.material.needsUpdate=true; }}); const eg=Number(edgeGuard.value); edgeGuardVal.textContent=eg.toString(); [imgLeft,imgRight,vidLeft,vidRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uEdge.value=eg; m.material.needsUpdate=true; }}); }
+metalStrength.addEventListener('input', applyVisualDiff); debugTint.addEventListener('change', applyVisualDiff); edgeGuard.addEventListener('input', applyVisualDiff); applyVisualDiff();
+
+// Key UI wiring
+const keyMode=document.getElementById('keyMode'); const chromaRow=document.getElementById('chromaRow'); const lumaRow=document.getElementById('lumaRow'); const keyColor=document.getElementById('keyColor'); const keyTol=document.getElementById('keyTol'); const keyTolVal=document.getElementById('keyTolVal'); const keySmooth=document.getElementById('keySmooth'); const keySmoothVal=document.getElementById('keySmoothVal'); const lumaThr=document.getElementById('lumaThr'); const lumaThrVal=document.getElementById('lumaThrVal'); const lumaSoft=document.getElementById('lumaSoft'); const lumaSoftVal=document.getElementById('lumaSoftVal');
+function applyKeyUI(){ const m=keyMode.value; chromaRow.style.display=(m==='chroma')?'flex':'none'; lumaRow.style.display=(m==='luma')?'flex':'none'; const modeInt=(m==='none')?0:(m==='chroma'?1:2); [imgLeft,imgRight,vidLeft,vidRight].forEach(o=>{ if(o?.material?.uniforms){ o.material.uniforms.uKeyMode.value=modeInt; o.material.needsUpdate=true; }}); }
+function applyChromaVals(){ const c=new THREE.Color(keyColor.value); const t=Number(keyTol.value); const s=Number(keySmooth.value); [imgLeft,imgRight,vidLeft,vidRight].forEach(o=>{ if(o?.material?.uniforms){ o.material.uniforms.uKeyColor.value.set(c.r,c.g,c.b); o.material.uniforms.uKeyTol.value=t; o.material.uniforms.uKeySmooth.value=s; o.material.needsUpdate=true; }}); keyTolVal.textContent=t.toFixed(3); keySmoothVal.textContent=s.toFixed(3); }
+function applyLumaVals(){ const t=Number(lumaThr.value); const s=Number(lumaSoft.value); [imgLeft,imgRight,vidLeft,vidRight].forEach(o=>{ if(o?.material?.uniforms){ o.material.uniforms.uLumaThr.value=t; o.material.uniforms.uLumaSoft.value=s; o.material.needsUpdate=true; }}); lumaThrVal.textContent=t.toFixed(3); lumaSoftVal.textContent=s.toFixed(3); }
+[keyMode].forEach(el=> el.addEventListener('change', applyKeyUI)); [keyColor,keyTol,keySmooth].forEach(el=> el.addEventListener('input', applyChromaVals)); [lumaThr,lumaSoft].forEach(el=> el.addEventListener('input', applyLumaVals)); applyKeyUI(); applyChromaVals(); applyLumaVals();
+
+// ======== NEW: motion UI wiring ========
+const rotSpeedEl=document.getElementById('rotSpeed'); const rotSpeedVal=document.getElementById('rotSpeedVal'); const bobAmpEl=document.getElementById('bobAmp'); const bobAmpVal=document.getElementById('bobAmpVal'); const orbRadEl=document.getElementById('orbRad'); const orbRadVal=document.getElementById('orbRadVal'); const orbSpeedEl=document.getElementById('orbSpeed'); const orbSpeedVal=document.getElementById('orbSpeedVal'); const helixThickEl=document.getElementById('helixThick'); const helixThickVal=document.getElementById('helixThickVal');
+function syncMotionUI(){ rotSpeedDeg=Number(rotSpeedEl.value); rotSpeedVal.textContent=rotSpeedDeg.toFixed(0)+"°/s"; bobAmp=Number(bobAmpEl.value); bobAmpVal.textContent=bobAmp.toFixed(3); orbRad=Number(orbRadEl.value); orbRadVal.textContent=orbRad.toFixed(3); orbHz=Number(orbSpeedEl.value); orbSpeedVal.textContent=orbHz.toFixed(2)+"Hz"; }
+[rotSpeedEl,bobAmpEl,orbRadEl,orbSpeedEl].forEach(el=> el.addEventListener('input', syncMotionUI)); syncMotionUI();
+function syncHelixUI(){ const isHelix=document.getElementById('objectType').value==='helix'; document.getElementById('helixRow').style.display=isHelix?'flex':'none'; }
+syncHelixUI(); helixThickEl.addEventListener('input', ()=>{ helixThickness=Number(helixThickEl.value); helixThickVal.textContent=helixThickness.toFixed(3); if(document.getElementById('objectType').value==='helix'){ rebuildObjects(); applyImmediateState(); } });
+
+// ========= Resize =========
+window.addEventListener('resize', ()=>{ renderer.setSize(window.innerWidth, window.innerHeight); camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); applyFusion(); });
+
+// ======== Immediate apply ========
+function applyImmediateState(){ const sec=performance.now()/1000; if(!altEnabled){ applyPerEyeState(false, true); return; } if(altMode==='both'){ const parity=Math.floor((sec/Math.max(0.25, altHold))) % 2; const st=computeEyeMetals(parity); applyPerEyeState(st.left, st.right); } else if(altMode==='fixL'){ const rightMetal= patREn? samplePattern(patR, sec) : ((Math.floor(sec/Math.max(0.25,altHold))%2)===1); applyPerEyeState(fixLMetal, rightMetal); } else { const leftMetal= patLEn? samplePattern(patL, sec) : ((Math.floor(sec/Math.max(0.25,altHold))%2)===1); applyPerEyeState(leftMetal, fixRMetal); } }
+
+// ========= Main Loop =========
+renderer.xr.addEventListener('sessionstart', ()=>{ camera.layers.enable(1); camera.layers.enable(2); });
+renderer.xr.addEventListener('sessionend', ()=>{ camera.layers.enable(1); camera.layers.enable(2); });
+
+renderer.setAnimationLoop(function(){ const sec=performance.now()/1000; const xrCam=renderer.xr.getCamera(camera); if(xrCam&&xrCam.isArrayCamera&&xrCam.cameras?.length>=2){ const camL=xrCam.cameras[0], camR=xrCam.cameras[1]; camL.layers.enable(1); camL.layers.disable(2); camR.layers.enable(2); camR.layers.disable(1); }
+  if(altEnabled){ if(altMode==='both'){ const parity=Math.floor((sec/Math.max(0.25, altHold))) % 2; const remain=Math.max(0,(altHold-(sec%altHold))); document.getElementById('altCountdown').textContent=remain.toFixed(1)+'s'; if(parity!==lastParity){ const st=computeEyeMetals(parity); applyPerEyeState(st.left, st.right); lastParity=parity; } } else if(altMode==='fixL'){ document.getElementById('altCountdown').textContent= document.getElementById('patREn').checked ? '패턴' : '고정'; const rightMetal=patREn? samplePattern(patR,sec) : ((Math.floor(sec/Math.max(0.25,altHold))%2)===1); applyPerEyeState(fixLMetal, rightMetal); } else { document.getElementById('altCountdown').textContent= document.getElementById('patLEn').checked ? '패턴' : '고정'; const leftMetal=patLEn? samplePattern(patL,sec) : ((Math.floor(sec/Math.max(0.25,altHold))%2)===1); applyPerEyeState(leftMetal, fixRMetal); } } else { document.getElementById('altCountdown').textContent=''; }
+
+  // Slides (이미지일 때만)
+  if((imgLeft.visible || imgRight.visible) && !(vidLeft?.visible || vidRight?.visible)){
+    const lock=isPatternLockActive(); if(imgAuto && !lock){ const now=sec; if(nextAt===0) nextAt=alignNextToPatternBoundary(now); if(now >= nextAt){ const mode=document.getElementById('uploadMode')?.value || 'combined'; if(mode==='split') nextImagePair(); else nextImageCombined(); const T=patternTotalSecondsActive(); nextAt=(T>0)? alignNextToPatternBoundary(now + 0.001) : (now + imgDwell); } }
+    if(lock){ const T=patternTotalSecondsActive(); const now2=sec; if(T>0){ if(nextAt===0) nextAt=alignNextToPatternBoundary(now2); if(now2 >= nextAt){ const mode=document.getElementById('uploadMode')?.value || 'combined'; if(mode==='split') nextImagePair(); else nextImageCombined(); nextAt=alignNextToPatternBoundary(now2 + 0.001);} } }
+  }
+
+  // Object motion
+  if(leftObj && rightObj && sourceMode.value==='objects'){
+    const rotStep = THREE.MathUtils.degToRad(rotSpeedDeg) * (1/60);
+    leftObj.rotation.y += rotStep; rightObj.rotation.y -= rotStep*0.9;
+    leftObj.rotation.x = 0.25*Math.sin(sec*1.1); rightObj.rotation.x = 0.22*Math.sin(sec*1.05+Math.PI*0.35);
+    const orbPhaseL = sec * (Math.PI*2*orbHz); const orbPhaseR = orbPhaseL + Math.PI;
+    const baseL = new THREE.Vector3(-0.42,1.45,-1.2505); const baseR = new THREE.Vector3(0.42,1.45,-1.2495);
+    leftObj.position.set(baseL.x + Math.cos(orbPhaseL)*orbRad, baseL.y + Math.sin(sec*2.0)*bobAmp, baseL.z + Math.sin(orbPhaseL)*orbRad*0.5);
+    rightObj.position.set(baseR.x + Math.cos(orbPhaseR)*orbRad, baseR.y + Math.sin(sec*2.2+0.7)*bobAmp, baseR.z + Math.sin(orbPhaseR)*orbRad*0.5);
+  }
+
+  renderer.render(scene, camera);
+});
+
+// ===== Init =====
+function applyFusionDefaults(){ setFusionDotSize(Number(document.getElementById('fusionDot').value)); setNonius(document.getElementById('noniusOn').checked); applyFusion(); }
+setSourceModeUI(); applyFusionDefaults(); applyImmediateState();
+
+// ===== Tests =====
+function runSelfTests(){ const log=(ok,msg)=>{ (ok?console.log:console.error)(msg); return ok; }; let all=true; console.group('%cSelf Tests','color:#9cf');
+  try{ all &= log(typeof setSourceModeUI==='function', 'setSourceModeUI is a function'); }catch(e){ all &= log(false, 'setSourceModeUI check failed: '+e); }
+  try{ const sel=document.getElementById('sourceMode'); const prev=sel.value; sel.value='objects'; setSourceModeUI(); const objVis=document.getElementById('objectsRow').style.display!=='none'; all &= log(objVis, 'objects mode shows object controls'); sel.value='videos'; setSourceModeUI(); const ov=document.getElementById('overlay'); const ovShown=ov.style.display==='block'; all &= log(ovShown, 'videos mode opens overlay'); ov.style.display='none'; sel.value=prev; setSourceModeUI(); }catch(e){ all &= log(false,'source mode toggle failed: '+e); }
+  console.groupEnd(); document.getElementById('testStatus').textContent = all? '성공' : '실패'; }
+
+document.getElementById('runTests').addEventListener('click', runSelfTests);
+</script>
+</body>
+</html>
