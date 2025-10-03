@@ -414,10 +414,30 @@ function alignNextToPatternBoundary(now){ const T=patternTotalSecondsActive(); i
 // ========= UI Wiring =========
 const dock=document.getElementById('dock'); document.getElementById('btnCompact').addEventListener('click', ()=> dock.classList.toggle('compact')); document.getElementById('btnHide').addEventListener('click', ()=> dock.classList.toggle('collapsed')); window.addEventListener('keydown', (e)=>{ if(e.key==='F1'){ e.preventDefault(); dock.classList.toggle('collapsed'); }}); document.getElementById('btnVR').addEventListener('click', ()=>{ document.body.querySelector('button.webxr-button')?.click?.(); }); document.getElementById('btnVideoUpload').addEventListener('click', ()=>{ overlay.style.display='block'; vidSec.setAttribute('open',''); });
 
-const overlay=document.getElementById('overlay'); function openUpload(which){ overlay.style.display='block'; if(which==='images'){ uploadMode.value='combined'; syncUploadMode(); imgSecC.setAttribute('open',''); vidSec.removeAttribute('open'); } if(which==='videos'){ vidSec.setAttribute('open',''); } } function closeUpload(){ overlay.style.display='none'; }
+const overlay=document.getElementById('overlay'); function openUpload(which){ overlay.style.display='block'; if(which==='images'){ syncUploadMode(); imgSecC.setAttribute('open',''); vidSec.removeAttribute('open'); } if(which==='videos'){ vidSec.setAttribute('open',''); } } function closeUpload(){ overlay.style.display='none'; }
 const btnUpload=document.getElementById('btnUpload'); btnUpload.addEventListener('click', ()=> openUpload(document.getElementById('sourceMode').value)); document.getElementById('btnCloseUpload').addEventListener('click', closeUpload); overlay.addEventListener('click', (e)=>{ if(e.target===overlay) closeUpload(); });
 
-const sourceMode=document.getElementById('sourceMode'); const objectsRow=document.getElementById('objectsRow'); function setSourceModeUI(){ const v=sourceMode.value; if(v==='objects'){ objectsRow.style.display='flex'; if(leftObj) leftObj.visible=true; if(rightObj) rightObj.visible=true; imgLeft.visible=imgRight.visible=false; if(vidLeft) vidLeft.visible=false; if(vidRight) vidRight.visible=false; applyImmediateState(); } else if(v==='images'){ openUpload('images'); } else if(v==='videos'){ openUpload('videos'); } lastParity=-1; applyFusion(); }
+const sourceMode=document.getElementById('sourceMode'); const objectsRow=document.getElementById('objectsRow'); function setSourceModeUI(){ const v=sourceMode.value;
+  // 공통: 전부 끄고 시작
+  if(leftObj) leftObj.visible=false; if(rightObj) rightObj.visible=false;
+  imgLeft.visible=false; imgRight.visible=false;
+  if(vidLeft) vidLeft.visible=false; if(vidRight) vidRight.visible=false;
+  if(v==='objects'){
+    objectsRow.style.display='flex';
+    if(leftObj) leftObj.visible=true; if(rightObj) rightObj.visible=true;
+  } else if(v==='images'){
+    objectsRow.style.display='none';
+    // 이미지가 이미 로드되어 있는 경우에만 표시
+    if(imgLeft.material.uniforms.uTex.value) imgLeft.visible=true;
+    if(imgRight.material.uniforms.uTex.value) imgRight.visible=true;
+    openUpload('images');
+  } else if(v==='videos'){
+    objectsRow.style.display='none';
+    if(vidLeft?.material?.uniforms?.uTex?.value) vidLeft.visible=true;
+    if(vidRight?.material?.uniforms?.uTex?.value) vidRight.visible=true;
+    openUpload('videos');
+  }
+  lastParity=-1; applyFusion(); }
 sourceMode.addEventListener('change', setSourceModeUI);
 
 document.getElementById('objectType').addEventListener('change', ()=>{ rebuildObjects(); applyImmediateState(); syncHelixUI(); });
